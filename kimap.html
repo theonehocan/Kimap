@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Standort & Städte-Ansage (Passwort + HTTPS-Check)</title>
+
+<!-- Leaflet -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="anonymous">
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin="anonymous"></script>
+
+<style>
+  :root { --fg:#00ff90; --bg:#000; --panel:#051a0f; }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:#000;color:#fff;font-family:system-ui, -apple-system, Segoe UI, Roboto, sans-serif}
+  #app{display:grid;grid-template-rows:auto 1fr; height:100vh}
+  header{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px;background:#0a0a0a;border-bottom:1px solid #1f1f1f;position:sticky;top:0;z-index:10}
+  header input[type="text"]{flex:1;min-width:160px;padding:10px;border-radius:10px;border:1px solid #2b2b2b;background:#0b0b0b;color:#fff}
+  header button, header select{padding:10px 12px;border-radius:10px;border:1px solid #2b2b2b;background:#0b0b0b;color:#fff}
+  #status{font-size:12px;color:#9be6b8}
+  #map{height:100%;width:100%}
+  .pill{padding:6px 10px;border:1px solid #2b2b2b;border-radius:999px;background:#0b0b0b;color:#9be6b8}
+  .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:16px;background:#000c;border:1px solid #2b2b2b;border-radius:10px;color:#9be6b8;padding:8px 12px;z-index:999}
+  .legend{position:fixed;right:10px;bottom:10px;background:#000c;border:1px solid #2b2b2b;border-radius:10px;color:#9be6b8;padding:8px 12px;font-size:12px}
+  .matrix-tiles{ filter:hue-rotate(95deg) saturate(3) brightness(0.95); }
+
+  /* Insecure-Banner */
+  #insecure{position:fixed;left:0;right:0;top:0;background:#220000;border-bottom:2px solid #ff3a57;color:#ffd6d6;padding:10px 14px;z-index:9999;display:none}
+  #insecure b{color:#fff}
+
+  /* Login Overlay (ohne sichtbares Passwort!) */
+  #login{position:fixed;inset:0;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;z-index:9998}
+  .card{background:#0a0a0a;border:1px solid #1f1f1f;border-radius:16px;padding:20px;min-width:320px;max-width:90vw;box-shadow:0 0 30px #003a1b}
+  .card h1{margin:0 0 12px 0;font-size:20px;color:#9be6b8}
+  .card input{width:100%;padding:12px;border-radius:10px;border:1px solid #2b2b2b;background:#0b0b0b;color:#fff}
+  .row{display:flex;gap:10px;margin-top:10px}
+  .row button{flex:1;padding:12px;border-radius:10px;border:1px solid #2b2b2b;background:#0b0b0b;color:#fff;cursor:pointer}
+  .hint{font-size:12px;color:#9be6b8;margin-top:8px}
+
+  /* Permission Hilfe */
+  #permHelp{position:fixed;inset:0;background:rgba(0,0,0,.75);display:none;align-items:center;justify-content:center;z-index:9997}
+  .help{background:#0a0a0a;border:1px solid #1f1f1f;border-radius:16px;padding:16px;max-width:520px;width:92vw}
+  .help h2{margin:0 0 8px 0;font-size:18px;color:#9be6b8}
+  .help ul{margin:8px 0 0 18px}
+  .help .row{justify-content:flex-end}
+</style>
+</head>
+<body>
+<div id="insecure">
+  ⚠️ <b>Diese Seite läuft nicht über HTTPS / localhost.</b> Aus Sicherheitsgründen blockiert dein Browser die Standortabfrage.
+  <br>Bitte nutze <b>https://</b> (z. B. GitHub Pages/Netlify) oder <b>localhost</b>. Danach neu laden.
+</div>
+
+<!-- LOGIN -->
+<div id="login">
+  <div class="card">
+    <h1>🔐 Zugang</h1>
+    <input id="pw" type="password" placeholder="Passwort" autofocus />
+    <div class="row"><button id="btnEnter">Enter</button></div>
+    <div class="hint">Gib dein geheimes Passwort ein.</div>
+  </div>
+</div>
+
+<!-- Permission Hilfe -->
+<div id="permHelp">
+  <div class="help">
+    <h2>Standort blockiert</h2>
+    <p>Dein Browser hat den Standort abgelehnt. Bitte erlaube ihn und versuche es erneut.</p>
+    <ul>
+      <li><b>Android/Chrome:</b> 🔒 in der Adressleiste → Berechtigungen → <i>Standort</i> → <b>Zulassen</b>.</li>
+      <li><b>iPhone/iPad (Safari):</b> aA → Website-Einstellungen → <i>Standort</i> → <b>Zulassen</b>. <br>Oder: Einstellungen → Datenschutz → Ortungsdienste.</li>
+      <li>Danach Seite neu laden.</li>
+    </ul>
+    <div class="row" style="margin-top:12px">
+      <button id="btnHelpClose">Schließen</button>
+      <button id="btnHelpRetry">Erneut versuchen</button>
+    </div>
+  </div>
+</div>
+
+<div id="app">
+  <header>
+    <button id="btnStart" disabled>▶️ Start Tracking</button>
+    <button id="btnStop"  disabled>⛔ Stop</button>
+    <button id="btnSpeakOn" disabled>🔈 Stimme an</button>
+    <button id="btnWake"   disabled>💡 Bildschirm an</button>
+    <select id="baseSel" title="Kartenstil" disabled>
+      <option value="osm">Straßenkarte</option>
+      <option value="sat">Satellit</option>
+    </select>
+    <input id="addr" type="text" placeholder="Adresse / Ort (z.B. Vöcklabruckerstraße 3, Ampflwang)" disabled>
+    <button id="btnRoute" disabled>➡️ Route</button>
+    <span id="status" class="pill">Bitte Passwort eingeben.</span>
+  </header>
+  <div id="map"></div>
+</div>
+
+<div class="legend">
+  <div>🟢 Du</div>
+  <div>🔵 Ziel</div>
+  <div>— Route</div>
+</div>
+
+<script>
+/*** ======= SICHERHEITS-CHECK (HTTPS/localhost) ======= ***/
+function secureOK(){
+  return window.isSecureContext || ['localhost','127.0.0.1'].includes(location.hostname);
+}
+(function(){
+  if(!secureOK()){
+    document.getElementById('insecure').style.display='block';
+  }
+})();
+
+/*** ======= PASSWORT (unsichtbar – Hashvergleich) ======= ***/
+// Passwort ist "therealworld", aber im Code liegt NUR der SHA-256-Hash:
+const PW_HASH = '31edb0a307d4a5c1ed615f9079cbac28e6f3568affaecbaf617bfd36fd21471f';
+let authorized = false;
+
+async function sha256Hex(s){
+  const enc = new TextEncoder().encode(s);
+  const buf = await crypto.subtle.digest('SHA-256', enc);
+  return [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+async function checkPw(){
+  const v = document.getElementById('pw').value;
+  const hex = await sha256Hex(v);
+  if(hex === PW_HASH){
+    authorized = true;
+    document.getElementById('login').style.display='none';
+    enableUI(true);
+    setStatus('Willkommen. Standort erlauben & „Start“ drücken.');
+  }else{
+    alert('Falsches Passwort.');
+    document.getElementById('pw').value='';
+  }
+}
+document.getElementById('btnEnter').addEventListener('click', checkPw);
+document.getElementById('pw').addEventListener('keydown', e=>{ if(e.key==='Enter') checkPw(); });
+
+function enableUI(on){
+  ['btnStart','btnSpeakOn','btnWake','baseSel','addr','btnRoute'].forEach(id=>{
+    document.getElementById(id).disabled = !on;
+  });
+}
+
+/*** ======= MAP ======= ***/
+let map, base = {}, meMarker, accCircle, destMarker, routeLayer;
+let watchId = null, lastCity = "", lastSpeakTs = 0;
+let wakeLock = null;
+const state = { speaking:false };
+
+function initMap(){
+  map = L.map('map', { zoomControl:true, attributionControl:true }).setView([48.2, 13.5], 10);
+  base.osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:20,attribution:'&copy; OpenStreetMap-Mitwirkende'}).addTo(map);
+  base.sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:20,attribution:'Tiles &copy; Esri'});
+  map.getPane('tilePane').classList.add('matrix-tiles');
+}
+initMap();
+
+/*** ======= UI & HELP ======= ***/
+const el = id=>document.getElementById(id);
+const btnStart=el('btnStart'), btnStop=el('btnStop'), btnSpeakOn=el('btnSpeakOn'), btnWake=el('btnWake');
+const baseSel=el('baseSel'), addr=el('addr'), btnRoute=el('btnRoute'), statusEl=el('status');
+const permHelp=el('permHelp');
+el('btnHelpClose').onclick = ()=> permHelp.style.display='none';
+el('btnHelpRetry').onclick = ()=> { permHelp.style.display='none'; startTracking(); };
+
+function setStatus(t){ statusEl.textContent = t; }
+function toast(msg){ const d=document.createElement('div'); d.className='toast'; d.textContent=msg; document.body.appendChild(d); setTimeout(()=>d.remove(),2200); }
+
+/*** ======= Permissions-API: Vorab-Zustand lesen (wenn möglich) ======= ***/
+async function getGeoPermissionState(){
+  if(!('permissions' in navigator)) return 'unknown';
+  try{ const st = await navigator.permissions.query({name:'geolocation'}); return st.state; }
+  catch{ return 'unknown'; }
+}
+
+/*** ======= Speech ======= ***/
+function speak(t){
+  if(!state.speaking) return;
+  const u=new SpeechSynthesisUtterance(t); u.lang='de-AT'; u.rate=1; u.pitch=1;
+  speechSynthesis.cancel(); speechSynthesis.speak(u);
+}
+
+/*** ======= Wake Lock ======= ***/
+async function requestWakeLock(){
+  try{
+    if('wakeLock' in navigator){
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release',()=> setStatus('Wake Lock frei gegeben.'));
+      setStatus('Wake Lock aktiv.');
+    }else setStatus('Wake Lock nicht verfügbar (iOS Safari).');
+  }catch{ setStatus('Wake Lock fehlgeschlagen.'); }
+}
+
+/*** ======= Tracking ======= ***/
+async function startTracking(){
+  if(!authorized){ toast('Bitte erst Passwort eingeben.'); return; }
+  if(!secureOK()){
+    document.getElementById('insecure').style.display='block';
+    toast('Standort wird ohne HTTPS blockiert.');
+    return;
+  }
+  if(!navigator.geolocation){ toast('Geolocation nicht verfügbar.'); return; }
+
+  const perm = await getGeoPermissionState();
+  if(perm==='denied'){
+    permHelp.style.display='flex';
+    setStatus('Standort blockiert. Bitte in den Website-Einstellungen erlauben.');
+    return;
+  }
+
+  try{
+    watchId = navigator.geolocation.watchPosition(onPos, onErr, {
+      enableHighAccuracy:true, maximumAge:1000, timeout:10000
+    });
+    btnStart.disabled=true; btnStop.disabled=false;
+    setStatus('Tracking läuft…');
+  }catch(e){
+    // Chrome bei unsicheren Ursprüngen wirft hier oft sofort
+    if(String(e).toLowerCase().includes('secure origins')) {
+      document.getElementById('insecure').style.display='block';
+      setStatus('Standort gesperrt (kein HTTPS).');
+    } else {
+      setStatus('Start fehlgeschlagen: '+e.message);
+    }
+  }
+}
+function stopTracking(){
+  if(watchId!==null){ navigator.geolocation.clearWatch(watchId); watchId=null; }
+  btnStart.disabled=false; btnStop.disabled=true;
+  setStatus('Gestoppt.');
+}
+function onErr(err){
+  // code: 1=PERMISSION_DENIED, 2=POSITION_UNAVAILABLE, 3=TIMEOUT
+  const m = (err && err.message || '').toLowerCase();
+  if(m.includes('secure origins') || m.includes('only secure origins')){
+    document.getElementById('insecure').style.display='block';
+    setStatus('Standort gesperrt (kein HTTPS).');
+    return;
+  }
+  if(err.code===1){ permHelp.style.display='flex'; setStatus('Standort blockiert.'); }
+  else if(err.code===2){ toast('Position derzeit nicht verfügbar.'); setStatus('Warte auf Signal…'); }
+  else if(err.code===3){ toast('Standort-Timeout.'); setStatus('Timeout – erneut versuchen.'); }
+  else { toast('Standort-Fehler: '+err.message); }
+}
+
+async function onPos(p){
+  const lat=p.coords.latitude, lon=p.coords.longitude, acc=p.coords.accuracy;
+  const ll=L.latLng(lat,lon);
+
+  if(!meMarker){
+    meMarker=L.marker(ll,{icon:L.divIcon({className:'',html:'<div style="width:16px;height:16px;border-radius:50%;background:#2bff7a;border:2px solid #093;box-shadow:0 0 10px #2bff7a"></div>'})}).addTo(map);
+    accCircle=L.circle(ll,{radius:acc,color:'#2bff7a',weight:1,fillColor:'#2bff7a',fillOpacity:0.15}).addTo(map);
+    map.setView(ll,16);
+  }else{
+    meMarker.setLatLng(ll); accCircle.setLatLng(ll).setRadius(acc);
+  }
+
+  // Stadtname ansagen (bei Wechsel)
+  const now=Date.now();
+  if(now - lastSpeakTs > 5000){
+    const city = await reverseCity(lat,lon);
+    if(city && city!==lastCity){ lastCity=city; lastSpeakTs=now; speak(city); setStatus('Ort: '+city); }
+  }
+}
+
+/*** ======= Reverse Geocoding ======= ***/
+async function reverseCity(lat, lon){
+  try{
+    const j = await (await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&accept-language=de`,{headers:{'Accept':'application/json'}})).json();
+    const a=j.address||{};
+    return a.city||a.town||a.village||a.municipality||a.county||j.display_name||null;
+  }catch{ return null; }
+}
+
+/*** ======= Routing ======= ***/
+async function routeToQuery(q){
+  if(!meMarker){ toast('Zuerst Tracking starten.'); return; }
+  const me = meMarker.getLatLng();
+
+  let dest;
+  try{
+    const js = await (await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=de&q=${encodeURIComponent(q)}`)).json();
+    if(!js.length){ toast('Adresse nicht gefunden.'); return; }
+    dest = L.latLng(+js[0].lat, +js[0].lon);
+  }catch{ toast('Geocoding fehlgeschlagen.'); return; }
+
+  if(!destMarker){
+    destMarker=L.marker(dest,{icon:L.divIcon({className:'',html:'<div style="width:16px;height:16px;border-radius:50%;background:#3aa0ff;border:2px solid #135;box-shadow:0 0 10px #3aa0ff"></div>'})}).addTo(map);
+  } else destMarker.setLatLng(dest);
+  map.fitBounds(L.latLngBounds([me,dest]).pad(0.25));
+
+  try{
+    const js = await (await fetch(`https://router.project-osrm.org/route/v1/driving/${me.lng},${me.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson`)).json();
+    if(js.code!=='Ok'){ toast('Routing fehlgeschlagen.'); return; }
+    const coords = js.routes[0].geometry.coordinates.map(([x,y])=>[y,x]);
+    if(routeLayer) routeLayer.remove();
+    routeLayer = L.polyline(coords,{color:'#00ff90',weight:5,opacity:0.8}).addTo(map);
+    speak('Route gesetzt.');
+    setStatus('Route ca. '+(js.routes[0].distance/1000).toFixed(1)+' km');
+  }catch{ toast('Routing-Fehler.'); }
+}
+
+/*** ======= UI Events ======= */
+baseSel.addEventListener('change', ()=>{
+  if(baseSel.value==='sat'){ map.removeLayer(base.osm); base.sat.addTo(map); }
+  else { map.removeLayer(base.sat); base.osm.addTo(map); }
+});
+btnStart.addEventListener('click', startTracking);
+btnStop.addEventListener('click', stopTracking);
+btnRoute.addEventListener('click', ()=> routeToQuery(addr.value.trim()));
+btnSpeakOn.addEventListener('click', ()=>{ state.speaking=true; speak('Stimme aktiviert.'); });
+btnWake.addEventListener('click', requestWakeLock);
+
+/*** ======= PWA (optional) ======= */
+if('serviceWorker' in navigator){
+  window.addEventListener('load', ()=> navigator.serviceWorker.register('./sw.js').catch(()=>{}));
+}
+</script>
+</body>
+</html>
